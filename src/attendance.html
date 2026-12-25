@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>考勤筛选</title>
+<style>
+:root{--ink:#1d2b2a;--mute:#5d6b69;--line:#d5dcda;--go:#0b6b5d;--soft:#e0efeb;--warn:#8a4b00;--warnbg:#fff3dc}
+*{box-sizing:border-box}
+body{margin:0;background:#eef2f1;color:var(--ink);font:15px/1.6 "Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 20px}
+h1{font-size:22px;margin:0}h2{font-size:16px;margin:24px 0 8px}
+p{margin:4px 0}.mute{color:var(--mute);font-size:13px}
+button,select,input{font:inherit;color:inherit}
+button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 16px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+.primary{background:var(--go);border-color:var(--go);color:#fff;font-weight:600}
+:focus-visible{outline:2px solid var(--go);outline-offset:2px}
+select,input{border:1px solid var(--line);border-radius:6px;padding:4px 8px;background:#fff;max-width:240px}
+input[type=number]{width:80px}
+#drop{display:block;width:100%;margin:16px 0;padding:24px;border:2px dashed #9db5af;background:var(--soft)}
+body.over #drop{border-color:var(--go);background:#c9e4dd}
+.bar{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center}
+#marks{display:flex;flex-wrap:wrap;gap:8px}
+#marks label{background:#fff;border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+#marks .ask{background:var(--warnbg);color:var(--warn)}
+#msg{padding:8px 12px;border-radius:6px;background:var(--warnbg);color:var(--warn)}
+#head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:24px 0 8px}
+#count{font-size:18px;font-weight:600}
+.scroll{overflow:auto;background:#fff;border-radius:6px}
+table{border-collapse:collapse;width:100%;white-space:nowrap}
+th,td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:left}th{background:#f4f7f6}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>考勤筛选</h1>
+  <p class="mute">挑出出勤天数不够的人。表格只在这台电脑上处理，不会上传，也不会改动原文件。</p>
+  <button id="drop"><b>把考勤表拖到这里</b><br><span class="mute">或点击选择 Excel / CSV，一次一个文件</span></button>
+  <input id="pick" type="file" accept=".xlsx,.xls,.xlsm,.csv,.txt" hidden>
+  <div id="msg" role="alert" hidden></div>
+  <div id="work" hidden>
+    <div class="bar">
+      <label>出勤少于 <input id="limit" type="number" min="0" step="0.5" value="22"> 天</label>
+      <label id="sheetBox">工作表 <select id="sheet"></select></label>
+      <label>表头在第 <input id="header" type="number" min="1"> 行</label>
+      <label>姓名 <select id="name"></select></label>
+      <label>出勤天数 <select id="total"></select></label>
+    </div>
+    <div id="markBox"><h2>每种记号算几天</h2><p class="mute" id="markHint"></p><div id="marks"></div></div>
+    <div id="head"><span id="count" aria-live="polite"></span><button id="save" class="primary">下载名单</button></div>
+    <div id="low" class="scroll"></div>
+    <div id="unsureBox"><h2>无法判断，请人工看一下</h2><div id="unsure" class="scroll"></div></div>
+  </div>
+</main>
+<script>/*XLSX*/</script>
+<script>/*CORE*/</script>
+<script>/*ATTENDANCE*/</script>
+<script>
+'use strict';
+const C = TableCore, A = Attendance, $ = id => document.getElementById(id);
+let tables = [], t, layout, weights = {}, result, file = '';
+function el(tag, props, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+function say(s) { $('msg').textContent = s; $('msg').hidden = !s; }
+const table = (head, rows) => el('table', {}, el('tr', {}, ...head.map(h => el('th', { textContent: h }))), ...rows.map(r => el('tr', {}, ...r.map(c => el('td', { textContent: c })))));
+
+async function open(f) {
+  $('work').hidden = true; say('');
+  try { tables = C.readFile(XLSX, new Uint8Array(await f.arrayBuffer()), f.name); }
+  catch (e) { say(/password/i.test(e.message) ? '文件有密码，请先在 Excel 里取消密码。' : '打不开这个文件，可能已损坏或不是表格。'); return; }
+  if (!tables.length) { say('这个文件里没有内容。'); return; }
+  file = f.name;
+  $('sheet').replaceChildren(...tables.map((x, i) => el('option', { value: i, textContent: x.name.replace(f.name + ' / ', '') + (x.hidden ? '（隐藏）' : '') })));
+  $('sheetBox').hidden = tables.length < 2;
+  $('sheet').value = Math.max(0, tables.findIndex(x => !x.hidden));
+  $('work').hidden = false;
+  use();
+}
+function use(headerRow) {
+  t = tables[$('sheet').value]; layout = A.detect(t, headerRow); weights = {};
+  $('header').value = layout.header + 1; $('header').max = t.grid.length;
+  const opts = layout.cols.map((c, i) => [i, c]).filter(([i, c]) => c && !layout.days.includes(i));
+  const fill = (id, first, v) => { $(id).replaceChildren(...[...first, ...opts].map(([i, c]) => el('option', { value: i, textContent: c }))); $(id).value = v; };
+  fill('name', [[-1, '请选择']], layout.name);
+  fill('total', [[-1, layout.days.length ? `数每天的记号（${layout.days.length} 天）` : '请选择']], layout.total);
+  drawMarks(); run();
+}
+function drawMarks() {
+  const on = layout.total < 0 && layout.days.length > 0 && layout.name >= 0;
+  $('markBox').hidden = !on;
+  if (!on) return;
+  const ms = A.marks(t, layout), ask = ms.some(m => !m.known);
+  $('markHint').textContent = ask ? '黄色的记号不认识，先按 0 天算，请确认。' : '不对的话可以改。';
+  $('marks').replaceChildren(...ms.map(m => {
+    const i = el('input', { type: 'number', min: 0, max: 1, step: 0.5, value: weights[m.mark] ?? m.weight, oninput() { weights[m.mark] = +i.value || 0; run(); } });
+    return el('label', { className: m.known ? '' : 'ask' }, `${m.mark}（${m.count} 次） `, i, ' 天');
+  }));
+}
+function run() {
+  const limit = $('limit').value === '' ? NaN : +$('limit').value, ready = layout.name >= 0 && (layout.total >= 0 || layout.days.length > 0);
+  say(!ready ? '没认出' + (layout.name < 0 ? '姓名' : '出勤天数') + '在哪一列，请在下面选一下，或改表头所在的行。' : Number.isNaN(limit) ? '请填写天数。' : '');
+  const ok = ready && !Number.isNaN(limit);
+  result = ok ? A.pick(t, layout, limit, weights) : null;
+  $('head').hidden = $('low').hidden = !ok; $('unsureBox').hidden = !ok || !result.unsure.length;
+  if (!ok) return;
+  $('count').textContent = `${result.low.length} 人出勤少于 ${limit} 天（共核对 ${result.checked} 人）`;
+  $('save').disabled = !result.low.length && !result.unsure.length;
+  const info = layout.info.map(i => layout.cols[i]);
+  result.head = [...info, '姓名', '出勤天数', '还差天数', '原表行号'];
+  result.rows = result.low.map(p => [...p.info, p.name, p.days, p.short, p.row]);
+  $('low').replaceChildren(result.low.length ? table(result.head, result.rows) : '');
+  $('unsure').replaceChildren(table([...info, '姓名', '原内容', '原因', '原表行号'], result.unsure.map(p => [...p.info, p.name, p.value, p.why, p.row])));
+}
+$('limit').oninput = run;
+$('sheet').onchange = () => use();
+$('header').onchange = () => use(Math.min(t.grid.length, Math.max(1, Math.round(+$('header').value) || 1)));
+$('name').onchange = () => { layout.name = +$('name').value; drawMarks(); run(); };
+$('total').onchange = () => { layout.total = +$('total').value; drawMarks(); run(); };
+$('save').onclick = () => {
+  const wb = C.toWorkbook(XLSX, { sheets: [{ name: '出勤不足名单', headers: result.head, rows: result.rows }], formats: {}, summary: null,
+    issues: result.unsure.map(p => ({ type: '无法判断', source: file, row: p.row, column: p.name, value: p.value, message: p.why })) });
+  if (wb.Sheets['提醒']) wb.Sheets['提醒'].D1.v = '姓名';
+  XLSX.writeFile(wb, `出勤不足名单_${file.replace(/\.[^.]+$/, '')}.xlsx`);
+};
+$('drop').onclick = () => $('pick').click();
+$('pick').onchange = async () => { if ($('pick').files[0]) await open($('pick').files[0]); $('pick').value = ''; };
+let depth = 0;
+addEventListener('dragenter', e => { e.preventDefault(); depth++; document.body.classList.add('over'); });
+addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; document.body.classList.remove('over'); } });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); depth = 0; document.body.classList.remove('over'); if (e.dataTransfer.files[0]) open(e.dataTransfer.files[0]); });
+</script>
+</body>
+</html>
