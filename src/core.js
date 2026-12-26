@@ -77,7 +77,7 @@ function readFile(XLSX, bytes, name) {
   wb.SheetNames.forEach((sn, si) => {
     const ws = wb.Sheets[sn];
     if (!ws || !ws['!ref']) return;
-    const cells = [], notes = [], formats = {};
+    const cells = [], notes = [], formats = {}, percent = new Set();
     let maxR = -1, maxC = -1;
     for (const a in ws) {
       if (a[0] === '!') continue;
@@ -94,7 +94,7 @@ function readFile(XLSX, bytes, name) {
         const d = v >= 1 || props.date1904 ? XLSX.SSF.parse_date_code(v, { date1904: !!props.date1904 }) : null;
         const made = d && makeDate(d.y, d.m, d.d, d.H || d.M || d.S ? `${d.H}:${d.M}:${d.S}` : '');
         v = made || c.w || XLSX.SSF.format(c.z, v);
-      } else if (c.t === 'n' && c.z && /%/.test(c.z)) formats[p.c] = c.z;
+      } else if (c.t === 'n' && c.z && /%/.test(c.z)) { formats[p.c] = c.z; percent.add(p.r + ',' + p.c); }
       if (blank(v)) continue;
       cells.push([p.r, p.c, v]);
       if (p.r > maxR) maxR = p.r;
@@ -103,7 +103,7 @@ function readFile(XLSX, bytes, name) {
     if (!cells.length) return;
     const grid = Array.from({ length: maxR + 1 }, () => new Array(maxC + 1).fill(null));
     for (const [r, c, v] of cells) grid[r][c] = v;
-    out.push({ name: binary && wb.SheetNames.length > 1 ? `${name} / ${sn}` : name, grid, notes, formats,
+    out.push({ name: binary && wb.SheetNames.length > 1 ? `${name} / ${sn}` : name, grid, notes, formats, percent,
       merges: (ws['!merges'] || []).map(m => ({ s: m.s.r, e: m.e.r })),
       hidden: !!(meta[si] && meta[si].Hidden), headerRow: guessHeader(grid) });
   });
@@ -285,6 +285,6 @@ function toWorkbook(XLSX, res) {
     res.issues.map(i => [i.type, i.source, i.row, i.column, i.value, i.message]));
   return wb;
 }
-const api = { readFile, process, toWorkbook, parseDate, parseNumber, show, headKey };
+const api = { readFile, process, toWorkbook, parseDate, parseNumber, show, headKey, headersOf };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.TableCore = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

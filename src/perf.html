@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>绩效考核</title>
+<style>
+:root{--ink:#1d2b2a;--mute:#5d6b69;--line:#d5dcda;--bg:#eef2f1;--card:#fff;--go:#0b6b5d;--soft:#e0efeb;--warn:#8a4b00;--warnbg:#fff3dc;--bad:#a32020}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font:14px/1.5 "Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+body>header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;padding:0 24px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+h1{font-size:18px;margin:12px 0}h2{font-size:16px;margin:0}h3{font-size:14px;margin:0}
+p{margin:4px 0}.mute{color:var(--mute);font-size:13px}
+nav{display:flex;flex:1;align-self:stretch}
+nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:12px 16px}
+nav button[aria-current=page]{border-color:var(--go);color:var(--go);font-weight:600}
+main{padding:20px 24px;max-width:1280px;margin:auto}
+button,select,input{font:inherit;color:inherit}
+button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 12px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:var(--go)}button:disabled{opacity:.45;cursor:default}
+.primary{background:var(--go);border-color:var(--go);color:#fff;font-weight:600}
+.link{border:0;background:none;padding:2px 6px;color:var(--go)}.link:hover{text-decoration:underline}.del{color:var(--bad)}
+:focus-visible{outline:2px solid var(--go);outline-offset:1px}
+select,input:not([type=checkbox]){border:1px solid var(--line);border-radius:6px;padding:4px 8px;background:#fff;min-width:0}
+input[type=checkbox]{accent-color:var(--go)}
+input:disabled,select:disabled{background:#f4f7f6;color:var(--ink);opacity:1}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}.bar .grow{flex:1}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;margin-bottom:16px}
+.card>.bar{padding:12px 16px 0}.card>.pad{padding:4px 16px 12px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{padding:6px 12px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{font-weight:600;background:#f4f7f6}th small{display:block;font-weight:400;color:var(--mute)}
+tr:last-child>td{border-bottom:0}
+.n{text-align:right;font-variant-numeric:tabular-nums}
+td input:not([type=checkbox]){width:100%}input.num,td input.num:not([type=checkbox]){width:88px;text-align:right}
+input.miss{background:var(--warnbg);border-color:#e0b566}
+.tag{display:inline-block;min-width:26px;text-align:center;padding:0 7px;border-radius:4px;background:var(--soft);font-weight:600}
+.warn{color:var(--warn)}
+.note{padding:8px 12px;margin-bottom:12px;border-radius:6px;background:var(--warnbg);color:var(--warn);white-space:pre-line}
+#msg{display:flex;gap:12px;align-items:start;max-height:240px;overflow:auto}#msg.ok{background:var(--soft);color:var(--ink)}#msg span{flex:1}
+[hidden]{display:none!important}
+.empty{padding:32px 16px;text-align:center;color:var(--mute)}
+.stats{display:flex;flex-wrap:wrap;gap:8px 32px;padding:12px 16px}.stats b{font-size:20px;font-variant-numeric:tabular-nums;margin-left:6px}
+dialog{border:1px solid var(--line);border-radius:8px;padding:24px;width:min(760px,94vw);color:var(--ink)}dialog::backdrop{background:#1d2b2a66}
+dl{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:4px 16px;margin:16px 0}dt{color:var(--mute)}dd{margin:0}
+.sign{display:flex;gap:80px;margin:40px 0 16px}
+@media print{body>*:not(dialog){display:none}dialog{position:static;border:0;width:100%;max-width:none;max-height:none;margin:0;overflow:visible}dialog .bar{display:none}th{background:none}}
+</style>
+</head>
+<body>
+<header><h1>绩效考核</h1><nav id="nav" aria-label="主要步骤"></nav>
+  <span class="mute" id="saved"></span><button id="backup">备份</button><button id="restore">恢复备份</button></header>
+<main><div id="msg" class="note" role="alert" hidden></div><div id="view"></div></main>
+<dialog id="slip" aria-label="个人绩效单"></dialog>
+<input id="pick" type="file" hidden>
+<script>/*XLSX*/</script>
+<script>/*CORE*/</script>
+<script>/*PERF*/</script>
+<script>
+'use strict';
+const P = PerfCore, $ = id => document.getElementById(id), KEY = 'perf-review-data', BK = 'perf-review-backup';
+const TABS = [['people', '1 人员'], ['forms', '2 考核表'], ['score', '3 打分'], ['result', '4 结果']];
+let state = P.emptyState(), tab = 'people', cur = null, view = 'rank';
+
+function el(tag, props, ...kids) {
+  const { aria, ...p } = props || {}, e = Object.assign(document.createElement(tag), p);
+  if (aria) e.setAttribute('aria-label', aria);
+  e.append(...kids.flat().filter(k => k != null && k !== false)); return e;
+}
+const btn = (textContent, onclick, className = '', o = {}) => el('button', { type: 'button', textContent, onclick, className, ...o });
+function say(t, ok) { $('msg').className = 'note' + (ok ? ' ok' : ''); $('msg').replaceChildren(el('span', { textContent: t || '' }), btn('知道了', () => say(''), 'link')); $('msg').hidden = !t; if (t) scrollTo(0, 0); }
+const store = (k, v) => { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } };
+const load = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+function commit() { if (!store(KEY, P.backup(state))) say('浏览器没能保存数据（可能是无痕模式或空间不足）。请马上点右上角“备份”，否则关掉页面会丢失。'); stamp(); }
+function stamp() { const t = +load(BK); $('saved').textContent = !state.people.length ? '' : t ? '上次备份 ' + new Date(t).toLocaleDateString('zh-CN') : '还没有备份过'; }
+const save = () => { commit(); draw(); };
+const day = () => { const d = new Date(), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`; };
+const num = v => v == null ? '' : String(v);
+const plain = v => v == null ? '—' : String(v);
+const table = (heads, rows) => el('div', { className: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, heads.map(h => h instanceof Node ? h : el('th', { textContent: h, scope: 'col' })))), el('tbody', {}, rows)));
+const td = (v, className = '') => el('td', { className }, v instanceof Node ? v : String(v == null ? '' : v));
+const nth = t => el('th', { textContent: t, className: 'n', scope: 'col' });
+const period = () => state.periods.find(p => p.id === cur);
+function pickFile(accept, fn) { const i = $('pick'); i.accept = accept; i.value = ''; i.onchange = () => i.files[0] && fn(i.files[0]); i.click(); }
+function pickTable(fn) {
+  pickFile('.xlsx,.xls,.xlsm,.csv', async f => {
+    let t;
+    try { t = TableCore.readFile(XLSX, new Uint8Array(await f.arrayBuffer()), f.name); }
+    catch (e) { say(`${f.name} 打不开。` + (/password/i.test(e.message) ? '文件有密码，请先在 Excel 里取消密码。' : '文件可能已损坏，或不是表格文件。')); return; }
+    try { fn(t); } catch (e) { say(e.message); }
+  });
+}
+const issueText = list => list.map(i => `第 ${i.row} 行${i.column ? '，' + i.column : ''}${i.value ? '“' + i.value + '”' : ''}：${i.message}`).join('\n');
+function download(fn, name) { try { XLSX.writeFile(fn(), name + '.xlsx'); } catch (e) { say(e.message); } }
+/* 数字输入：认不出时恢复原值并说明 */
+function numInput(value, set, o = {}) {
+  let old = value;
+  return el('input', { type: 'text', inputMode: 'decimal', className: 'num', value: num(value), ...o, onchange() {
+    const t = this.value.trim(), v = t ? P.parseNum(t) : null;
+    if (t && v === null) { say(`“${t}”不是数字，没有保存。`); this.value = num(old); return; }
+    const why = v !== null && o.check && o.check(v);
+    if (why) { say(why); this.value = num(old); return; }
+    old = v; this.value = num(v); set(v, this);
+  } });
+}
+
+/* 1 人员 */
+function drawPeople() {
+  const posts = [...new Set([...state.forms.map(f => f.post), ...state.people.map(p => p.post)].filter(Boolean))];
+  const edit = (p, f, label) => el('input', { type: 'text', value: p[f], aria: `${p.name} 的${label}`, onchange() {
+    const v = this.value.trim();
+    if (f === 'name' && !v) { say('姓名不能为空。'); this.value = p.name; return; }
+    if (f === 'no' && v && state.people.some(x => x !== p && x.no === v)) { say(`工号 ${v} 已经有人用了。`); this.value = p.no; return; }
+    p[f] = this.value = v; commit();
+  } });
+  const postIn = p => { const i = edit(p, 'post', '岗位'); i.setAttribute('list', 'posts'); return i; };
+  const add = el('form', { className: 'bar', onsubmit(e) {
+    e.preventDefault();
+    const [no, name, dept, post] = [...this.querySelectorAll('input')].map(i => i.value.trim());
+    if (!name) return say('请填写姓名。');
+    if (no && state.people.some(x => x.no === no)) return say(`工号 ${no} 已经有人用了。`);
+    state.people.push({ id: P.uid(), no, name, dept, post }); say(''); save(); $('view').querySelector('form input').focus();
+  } }, ['工号（可不填）', '姓名', '部门', '岗位'].map((h, i) => { const x = el('input', { type: 'text', placeholder: h, aria: h }); if (i === 3) x.setAttribute('list', 'posts'); return x; }), el('button', { textContent: '添加' }));
+  return [
+    el('div', { className: 'bar' }, el('h2', { textContent: `人员（${state.people.length}）` }), el('span', { className: 'grow' }), btn('从 Excel 导入', () => pickTable(t => {
+      const r = P.importPeople(state, t); state.people = r.people; save();
+      say(`新增 ${r.added} 人，更新 ${r.updated} 人。` + (r.issues.length ? `\n有 ${r.issues.length} 处需要看一下：\n` + issueText(r.issues) : ''), !r.issues.length);
+    }), 'primary')),
+    el('div', { className: 'card' }, el('div', { className: 'bar' }, add),
+      state.people.length ? table(['工号', '姓名', '部门', '岗位', ''], state.people.map(p => el('tr', {}, td(edit(p, 'no', '工号')), td(edit(p, 'name', '姓名')), td(edit(p, 'dept', '部门')), td(postIn(p)),
+        td(btn('删除', () => { if (confirm(`删除“${p.name}”？\n已确认的考核期不受影响，未确认的考核期里会看不到这个人。`)) { state.people = state.people.filter(x => x !== p); save(); } }, 'link del', { aria: '删除 ' + p.name })))))
+        : el('p', { className: 'empty', textContent: '还没有人员。Excel 里要有“姓名”“部门”“岗位”三列，有“工号”更好，可以区分重名。' })),
+    el('datalist', { id: 'posts' }, posts.map(v => el('option', { value: v })))
+  ];
+}
+
+/* 2 考核表 */
+function drawForms() {
+  const without = [...new Set(state.people.map(p => p.post).filter(v => v && !P.formFor(state.forms, v)))];
+  const name = el('input', { type: 'text', placeholder: '岗位名称', aria: '岗位名称', value: without[0] || '' });
+  name.setAttribute('list', 'need');
+  const from = el('select', { aria: '复制自' }, el('option', { value: '', textContent: '空白考核表' }), state.forms.map((f, i) => el('option', { value: i, textContent: '复制 ' + f.post })));
+  const open = state.periods.filter(p => !p.locked && !p.rules).map(p => P.periodName(p.id));
+  return [
+    el('form', { className: 'bar', onsubmit(e) {
+      e.preventDefault(); const post = name.value.trim();
+      if (!post) return say('请填写岗位名称。');
+      if (P.formFor(state.forms, post)) return say(`“${post}”已经有考核表了。`);
+      const src = from.value && state.forms[+from.value];
+      state.forms.push({ post, items: src ? src.items.map(i => ({ ...i, id: P.uid() })) : [blankItem()] }); say(''); save();
+    } }, el('h2', { textContent: '考核表' }), el('span', { className: 'grow' }), name, from, el('button', { textContent: '新建', className: 'primary' }), el('datalist', { id: 'need' }, without.map(v => el('option', { value: v })))),
+    without.length ? el('p', { className: 'note', textContent: '这些岗位还没有考核表：' + without.join('、') }) : null,
+    open.length ? el('p', { className: 'mute', textContent: `改动会影响还没确认的考核期：${open.join('、')}。目标值指一个考核期的目标，月度和季度交替考核时记得调整。` }) : null,
+    state.forms.length ? state.forms.map(formCard) : el('div', { className: 'card empty', textContent: '还没有考核表。每个岗位建一张，写明考核哪些指标、各占多少。' }),
+    rulesCard()
+  ];
+}
+const blankItem = () => ({ id: P.uid(), name: '', weight: null, mode: 'auto', better: 'high', target: null });
+function formCard(f) {
+  const warn = el('p', { className: 'warn', style: 'white-space:pre-line' }), sum = el('span', { className: 'mute' });
+  const check = () => { const c = P.checkForm(f.items); warn.textContent = c.join('\n'); warn.hidden = !c.length; sum.textContent = `权重合计 ${+f.items.reduce((a, i) => a + (i.weight || 0), 0).toFixed(4)}%`; };
+  const done = () => { check(); commit(); };
+  check();
+  const people = state.people.filter(p => P.formFor([f], p.post)).length;
+  return el('section', { className: 'card' },
+    el('div', { className: 'bar' }, el('h3', { textContent: f.post }), el('span', { className: 'mute', textContent: `${people} 人` }), sum, el('span', { className: 'grow' }),
+      btn('加指标', () => { f.items.push(blankItem()); save(); }), btn('删除考核表', () => { if (confirm(`删除“${f.post}”的考核表？\n未确认的考核期里，这个岗位会出不了结果。`)) { state.forms = state.forms.filter(x => x !== f); save(); } }, 'link del')),
+    table(['指标', '权重 %', '计分方式', '目标值', ''], f.items.map((i, n) => {
+      const label = i.name || `第 ${n + 1} 项`, mode = i.mode === 'manual' ? 'manual' : i.better;
+      return el('tr', {}, td(el('input', { type: 'text', value: i.name, placeholder: '例如：销售额（万元）', aria: `${label} 名称`, onchange() { i.name = this.value = this.value.trim(); done(); } })),
+        td(numInput(i.weight, v => { i.weight = v; done(); }, { aria: label + ' 权重' })),
+        td(el('select', { aria: label + ' 计分方式', onchange() { i.mode = this.value === 'manual' ? 'manual' : 'auto'; if (i.mode === 'auto') i.better = this.value; else i.target = null; save(); } },
+          [['high', '按完成率，越高越好'], ['low', '按完成率，越低越好'], ['manual', '手工打分 0–100']].map(([value, textContent]) => el('option', { value, textContent, selected: value === mode })))),
+        td(i.mode === 'manual' ? el('span', { className: 'mute', textContent: '不需要' }) : numInput(i.target, v => { i.target = v; done(); }, { aria: label + ' 目标值' })),
+        td(btn('删除', () => { if (confirm(`删除指标“${label}”？`)) { f.items = f.items.filter(x => x !== i); save(); } }, 'link del', { aria: '删除 ' + label })));
+    })), el('div', { className: 'pad' }, warn));
+}
+function rulesCard() {
+  const st = state.settings;
+  const change = fn => { const next = JSON.parse(JSON.stringify(state.settings)); fn(next); const c = P.checkSettings(next); if (c.length) { say(c.join('\n') + '\n这次改动没有保存。'); draw(); return; } state.settings = next; say(''); commit(); };
+  return el('section', { className: 'card' }, el('div', { className: 'bar' }, el('h3', { textContent: '算分规则' })), el('div', { className: 'pad' },
+    el('div', { className: 'bar' }, '单项完成率最多按', numInput(st.cap, v => change(s => { s.cap = v; }), { aria: '完成率上限' }), '% 计',
+      el('label', {}, el('input', { type: 'checkbox', checked: st.full, onchange() { change(s => { s.full = this.checked; }); } }), ' 总分最高 100')),
+    el('div', { className: 'bar' }, '等级', st.grades.map((g, i) => el('span', {}, el('input', { type: 'text', value: g.name, size: 3, aria: `第 ${i + 1} 个等级名称`, onchange() { change(s => { s.grades[i].name = this.value.trim(); }); } }),
+      i < st.grades.length - 1 ? [' ≥ ', numInput(g.min, v => change(s => { s.grades[i].min = v; }), { aria: `${g.name} 分数线`, style: 'width:56px;text-align:right' })] : ' 其余'))),
+    el('p', { className: 'mute', textContent: '越高越好：实际 ÷ 目标；越低越好：目标 ÷ 实际。手工打分直接按分数算。' })));
+}
+
+/* 考核期选择 */
+function periodBar(...extra) {
+  const now = new Date(), year = el('input', { type: 'text', inputMode: 'numeric', value: now.getFullYear(), size: 4, aria: '年份' });
+  const part = el('select', { aria: '月份或季度' }, Array.from({ length: 12 }, (_, i) => el('option', { value: String(i + 1).padStart(2, '0'), textContent: `${i + 1} 月`, selected: i === now.getMonth() })), [1, 2, 3, 4].map(q => el('option', { value: 'Q' + q, textContent: `第 ${q} 季度` })));
+  return el('div', { className: 'bar' },
+    state.periods.length ? el('select', { aria: '考核期', onchange() { cur = this.value; say(''); draw(); } }, state.periods.slice().sort((a, b) => a.id < b.id ? 1 : -1).map(p => el('option', { value: p.id, textContent: P.periodName(p.id) + (p.locked ? '（已确认）' : ''), selected: p.id === cur }))) : null,
+    tab === 'score' ? el('form', { className: 'bar', style: 'margin:0', onsubmit(e) {
+      e.preventDefault(); const id = year.value.trim() + '-' + part.value;
+      if (!P.PERIOD.test(id)) return say('年份要写成四位数字，例如 2026。');
+      if (!state.periods.some(p => p.id === id)) state.periods.push({ id, locked: false, skip: {}, values: {} });
+      cur = id; say(''); save();
+    } }, year, part, el('button', { textContent: '新建考核期', className: state.periods.length ? '' : 'primary' })) : null,
+    el('span', { className: 'grow' }), extra);
+}
+
+/* 3 打分 */
+function drawScore() {
+  const p = period();
+  if (!p) return [periodBar(), el('div', { className: 'card empty', textContent: '先在上面选一个月份或季度，新建考核期。' })];
+  const ev = P.evaluate(state, cur), name = P.periodName(cur), outs = new Map(), foot = el('p', { className: 'mute' });
+  const refresh = () => {
+    const rows = P.evaluate(state, cur).rows;
+    for (const r of rows) { const o = outs.get(r.person.id); if (!o) continue; o.total.textContent = plain(r.total); o.grade.textContent = r.grade || '—'; o.inputs.forEach((x, i) => x.classList.toggle('miss', !p.locked && r.status !== 'skip' && r.items[i].status !== 'ok')); }
+    const c = s => rows.filter(r => r.status === s).length;
+    foot.textContent = `已完成 ${c('ok')} 人，没填完 ${c('missing')} 人，不参加 ${c('skip')} 人。黄色格子是还没填的。`;
+  };
+  const cards = ev.forms.map(f => {
+    const rows = ev.rows.filter(r => P.formFor([f], r.person.post)); if (!rows.length) return null;
+    const bad = P.checkForm(f.items);
+    return el('section', { className: 'card' }, el('div', { className: 'bar' }, el('h3', { textContent: f.post }), bad.length ? el('span', { className: 'warn', textContent: '考核表有问题，暂时出不了结果：' + bad.join('；') }) : null),
+      table(['姓名', '部门', ...f.items.map(i => el('th', { scope: 'col' }, i.name || '未命名', el('small', { textContent: `${plain(i.weight)}%，` + (i.mode === 'manual' ? '打 0–100 分' : `目标 ${i.better === 'low' ? '≤ ' : ''}${plain(i.target)}`) }))), nth('总分'), '等级', '不参加'], rows.map(r => {
+        const o = { total: td('', 'n'), grade: td(''), inputs: [] }; outs.set(r.person.id, o);
+        const cells = r.items.map((x, c) => { const i = numInput(x.value, v => { (p.values[r.person.id] = p.values[r.person.id] || {})[x.item.id] = v; commit(); refresh(); },
+          { aria: `${r.person.name} ${x.item.name}`, disabled: p.locked || r.status === 'skip', check: v => x.item.mode === 'manual' ? (v < 0 || v > 100) && '手工打分要在 0 到 100 之间。' : x.item.better === 'low' && v < 0 && '这一项不能是负数。',
+            onkeydown(e) { if (e.key !== 'Enter' || e.isComposing) return; const next = this.closest('tr').nextElementSibling, t = next && next.querySelectorAll('input.num')[c]; if (t) { t.focus(); t.select(); } else this.blur(); } });
+          o.inputs.push(i); return td(i); });
+        return el('tr', {}, td(r.person.name), td(r.person.dept), cells, o.total, o.grade, td(el('input', { type: 'checkbox', checked: r.status === 'skip', disabled: p.locked, aria: `${r.person.name} 本期不参加`, onchange() { if (this.checked) p.skip[r.person.id] = true; else delete p.skip[r.person.id]; save(); } })));
+      })));
+  });
+  const lost = ev.rows.filter(r => !P.formFor(ev.forms, r.person.post));
+  refresh();
+  return [periodBar(
+      btn('下载填写表', () => download(() => P.templateBook(XLSX, state, cur), `${name}填写表`)),
+      p.locked ? null : btn('导入 Excel 数据', () => pickTable(importScore)),
+      p.locked ? null : btn('删除本期', () => { if (confirm(`删除“${name}”和里面填的全部数据？不能撤销。`)) { state.periods = state.periods.filter(x => x !== p); cur = null; save(); } }, 'link del'),
+      p.locked ? btn('解除确认', () => { if (confirm(`解除“${name}”的确认？解除后可以修改分数，算分仍用当时的人员和考核表。`)) { P.unlock(state, cur); save(); } })
+        : btn('确认并锁定', () => { const why = P.lock(state, cur); if (why.length) return say('还不能确认：\n' + why.join('\n')); tab = 'result'; save(); say(`${name}已确认，以后改人员或考核表都不会影响这期成绩。`, true); }, 'primary')),
+    p.locked ? el('p', { className: 'note', textContent: '这一期已确认，分数不能修改。' }) : null,
+    !p.locked && p.rules ? el('div', { className: 'note bar' }, el('span', { className: 'grow', textContent: '这一期用的是当初确认时的人员和考核表。' }), btn('改用现在的', () => { if (confirm('改用现在的人员和考核表重新算分？成绩可能变化，不能撤销。')) { P.useCurrent(state, cur); save(); } })) : null,
+    lost.length ? el('div', { className: 'note' }, '这些人的岗位没有考核表，请到“考核表”里新建，或勾选本期不参加：', el('div', { className: 'bar', style: 'margin:4px 0 0' }, lost.map(r => el('label', {}, el('input', { type: 'checkbox', checked: r.status === 'skip', disabled: p.locked, onchange() { if (this.checked) p.skip[r.person.id] = true; else delete p.skip[r.person.id]; save(); } }), ` ${r.person.name}（${r.person.post || '没填岗位'}）`)))) : null,
+    cards.some(Boolean) ? cards : el('div', { className: 'card empty', textContent: '还没有可以打分的人。请先完成“人员”和“考核表”。' }),
+    ev.rows.length ? foot : null, ev.rows.length ? btn('去看结果', () => { tab = 'result'; say(''); draw(); }) : null];
+}
+function importScore(t) {
+  const r = P.importActuals(state, cur, t), over = r.changes.filter(c => c.old !== null && c.old !== c.value).length, p = period();
+  if (over && !confirm(`有 ${over} 个已填的数会被文件里的新数覆盖，继续吗？`)) return;
+  for (const c of r.changes) (p.values[c.personId] = p.values[c.personId] || {})[c.itemId] = c.value;
+  save();
+  say(`导入了 ${r.changes.length} 个数。` + (r.issues.length ? `\n有 ${r.issues.length} 处需要看一下：\n` + issueText(r.issues) : ''), !r.issues.length);
+}
+
+/* 4 结果 */
+function drawResult() {
+  const p = period();
+  if (!p) return [el('div', { className: 'card empty', textContent: '还没有考核期。请先到“打分”里新建一个。' })];
+  const ev = P.evaluate(state, cur), name = P.periodName(cur), ok = ev.rows.filter(r => r.status === 'ok'), wait = ev.rows.filter(r => r.status !== 'ok' && r.status !== 'skip');
+  const bar = periodBar(btn('排名', () => { view = 'rank'; draw(); }, view === 'rank' ? 'primary' : ''), btn('历期对比', () => { view = 'history'; draw(); }, view === 'history' ? 'primary' : ''),
+    btn('导出汇总表', () => download(() => P.summaryBook(XLSX, state, cur), `${name}绩效汇总`)), btn('导出绩效单', () => download(() => P.slipBook(XLSX, state, cur), `${name}个人绩效单`)));
+  if (view === 'history') {
+    const h = P.history(state, P.typeOf(cur));
+    return [bar, el('div', { className: 'card' }, table(['姓名', '部门', '岗位', ...h.periods.map(x => nth(P.periodName(x)))], h.rows.map(r => el('tr', {}, td(r.name), td(r.dept), td(r.post), r.totals.map((t, i) => td(t == null ? '—' : `${t}　${r.grades[i]}`, 'n')))))), el('p', { className: 'mute', textContent: `只比较${P.typeOf(cur) === 'month' ? '月度' : '季度'}考核。— 表示没有成绩。` })];
+  }
+  const avg = ok.length ? (ok.reduce((a, r) => a + r.total, 0) / ok.length).toFixed(2) : '—';
+  const sign = v => v == null ? '—' : v > 0 ? '+' + v : String(v);
+  return [bar,
+    p.locked ? null : el('p', { className: 'note', textContent: '这一期还没确认，结果可能变化。' + (wait.length ? `还有 ${wait.length} 人没有成绩，名次是暂时的。` : '') }),
+    el('div', { className: 'card stats' }, el('span', {}, '已出成绩', el('b', { textContent: `${ok.length} 人` })), el('span', {}, '平均分', el('b', { textContent: avg })), ev.settings.grades.map(g => el('span', {}, g.name, el('b', { textContent: ok.filter(r => r.grade === g.name).length })))),
+    el('div', { className: 'card' }, table([nth('总排名'), nth('部门排名'), '姓名', '部门', '岗位', nth('总分'), '等级', nth('较上期'), ''],
+      ev.rows.slice().sort((a, b) => (a.rank || 1e9) - (b.rank || 1e9)).map(r => el('tr', {}, td(plain(r.rank), 'n'), td(plain(r.deptRank), 'n'), td(r.person.name), td(r.person.dept), td(r.person.post), td(plain(r.total), 'n'),
+        td(r.grade ? el('span', { className: 'tag', textContent: r.grade }) : el('span', { className: r.status === 'skip' ? 'mute' : 'warn', textContent: P.statusText(r) })), td(sign(r.change), 'n'),
+        td(r.status === 'ok' ? btn('绩效单', () => showSlip(r, name, p.locked), 'link', { aria: r.person.name + ' 的绩效单' }) : '')))))];
+}
+function showSlip(r, name, locked) {
+  const d = $('slip'), q = r.person;
+  d.replaceChildren(el('h2', { textContent: `${name}绩效单` + (locked ? '' : '（未确认）') }),
+    el('dl', {}, [['姓名', q.name], ['工号', q.no || '—'], ['部门', q.dept || '—'], ['岗位', q.post], ['总分', r.total], ['等级', r.grade]].flatMap(([a, b]) => [el('dt', { textContent: a }), el('dd', { textContent: b })])),
+    table(['指标', nth('权重'), nth('目标'), nth('实际或打分'), nth('完成率'), nth('得分')], r.items.map(x => el('tr', {}, td(x.item.name), td(x.item.weight + '%', 'n'), td(x.item.mode === 'manual' ? '—' : x.item.target, 'n'), td(x.value, 'n'), td(x.item.mode === 'manual' ? '—' : x.rate + '%', 'n'), td(x.points, 'n')))),
+    el('div', { className: 'sign' }, el('span', { textContent: '员工签字：' }), el('span', { textContent: '主管签字：' })),
+    el('div', { className: 'bar' }, btn('打印或存为 PDF', () => print(), 'primary'), btn('关闭', () => d.close())));
+  d.showModal();
+}
+
+function draw() {
+  if (!period()) cur = state.periods.map(p => p.id).sort().pop() || null;
+  $('nav').replaceChildren(...TABS.map(([k, t]) => { const b = btn(t, () => { tab = k; say(''); draw(); }); if (k === tab) b.setAttribute('aria-current', 'page'); return b; }));
+  $('view').replaceChildren(...{ people: drawPeople, forms: drawForms, score: drawScore, result: drawResult }[tab]().flat().filter(Boolean));
+  stamp();
+}
+$('backup').onclick = () => {
+  const a = el('a', { href: URL.createObjectURL(new Blob([P.backup(state)], { type: 'application/json' })), download: `绩效备份_${day()}.json` });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); store(BK, Date.now()); stamp();
+};
+$('restore').onclick = () => pickFile('.json', async f => {
+  try {
+    const s = P.restore(await f.text());
+    if ((state.people.length || state.periods.length) && !confirm(`用备份替换现在的全部数据？\n备份里有 ${s.people.length} 人、${s.periods.length} 个考核期。现在的数据会被替换，不能撤销。`)) return;
+    state = s; cur = null; save(); say('已恢复备份。', true);
+  } catch (e) { say(e.message); }
+});
+addEventListener('storage', e => { if (e.key !== KEY || !e.newValue) return; try { state = P.restore(e.newValue); $('slip').close(); draw(); say('数据在另一个窗口里改过，这里已更新。建议只开一个窗口。'); } catch (x) {} });
+const raw = load(KEY);
+let broken = false;
+if (raw) try { state = P.restore(raw); } catch (e) { broken = true; store(KEY + '-damaged', raw); }
+if (state.periods.some(p => !p.locked)) tab = 'score';
+draw();
+if (broken) say('上次保存的数据读不出来，请点右上角“恢复备份”。');
+</script>
+</body>
+</html>
